@@ -1,0 +1,14 @@
+services:
+  scheduler:
+    build:
+      context: ..
+      dockerfile: Dockerfile.scheduler
+    environment:
+      SCHEDULER_QUEUE_URL: ${SCHEDULER_QUEUE_URL:-redis://redis:6379/0}
+      SCHEDULER_STORAGE_DSN: ${SCHEDULER_STORAGE_DSN:-postgresql://postgres:postgres@postgres:5432/agent_orchestrator}
+    healthcheck:
+      test: ["CMD", "python", "-m", "src.scheduler_healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
