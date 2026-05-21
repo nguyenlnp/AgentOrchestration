@@ -2,9 +2,27 @@
 
 import argparse
 import sys
+import time
 
 from src.common.config import Config
 from src.common.logging import configure_logging
+
+INTERRUPTED_EXIT_CODE = 130
+
+
+def run_status(watch=False, interval=2.0):
+    """Print status once, or continuously until the user interrupts watch mode."""
+    if not watch:
+        print("Checking agent status...")
+        return 0
+
+    try:
+        while True:
+            print("Checking agent status...")
+            time.sleep(interval)
+    except KeyboardInterrupt:
+        print("\nStatus watch interrupted. Exiting cleanly.")
+        return INTERRUPTED_EXIT_CODE
 
 
 def cli():
@@ -39,7 +57,7 @@ def cli():
     elif args.command == "deploy":
         print(f"Deploying agent from manifest: {args.manifest}")
     elif args.command == "status":
-        print("Checking agent status...")
+        sys.exit(run_status(watch=args.watch))
     elif args.command == "logs":
         print(f"Fetching logs for agent: {args.agent_id}")
     else:
