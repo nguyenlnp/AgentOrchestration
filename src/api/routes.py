@@ -1,9 +1,10 @@
 """API route definitions."""
 
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, Body, HTTPException, Depends
 from typing import List, Dict, Optional
 
-from src.agent import AgentRegistry, AgentStatus
+from src.agent.registry import AgentRegistry, AgentStatus
+from .artifacts import ingest_artifact
 
 router = APIRouter()
 registry = AgentRegistry()
@@ -53,6 +54,11 @@ async def stop_agent(agent_id: str):
 @router.get("/agents/count")
 async def agent_count():
     return {"count": registry.count()}
+
+
+@router.post("/artifacts/{artifact_id}/upload")
+async def upload_artifact(artifact_id: str, body: bytes = Body(b"", media_type="application/octet-stream")):
+    return ingest_artifact(artifact_id, body)
 
 # 2019-03-18T11:10:18 update
 
