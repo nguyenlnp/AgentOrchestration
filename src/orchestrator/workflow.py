@@ -14,15 +14,24 @@ class StepStatus(Enum):
 
 
 class WorkflowStep:
-    def __init__(self, name: str, handler: Callable, retries: int = 0, timeout: int = 300):
+    def __init__(
+        self,
+        name: str,
+        handler: Callable,
+        retries: int = 0,
+        timeout: int = 300,
+        compensation: Optional[Callable] = None,
+    ):
         self.id = str(uuid4())
         self.name = name
         self.handler = handler
         self.retries = retries
         self.timeout = timeout
+        self.compensation = compensation
         self.status = StepStatus.PENDING
         self.result: Any = None
         self.error: Optional[str] = None
+        self.compensated = False
 
 
 class Workflow:
@@ -77,10 +86,30 @@ class WorkflowManager:
                 step.error = str(e)
                 step.status = StepStatus.FAILED
                 workflow.status = StepStatus.FAILED
+                self._compensate_completed_steps(workflow, step)
                 return False
 
         workflow.status = StepStatus.COMPLETED
         return True
+
+    def _compensate_completed_steps(
+        self, workflow: Workflow, failed_step: WorkflowStep
+    ) -> None:
+        failed_index = workflow.steps.index(failed_step)
+        for step in reversed(workflow.steps[:failed_index]):
+            if step.status is not StepStatus.COMPLETED:
+                continue
+            if step.compensation is None:
+                step.status = StepStatus.SKIPPED
+                step.error = "blocked after partial rollback: missing compensation"
+                continue
+            try:
+                step.compensation(step.result)
+                step.compensated = True
+                step.status = StepStatus.SKIPPED
+            except Exception as e:
+                step.error = f"compensation failed: {e}"
+                step.status = StepStatus.FAILED
 
 # 2019-03-27T19:58:07 update
 
