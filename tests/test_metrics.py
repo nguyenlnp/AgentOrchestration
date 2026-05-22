@@ -1,3 +1,5 @@
+from datetime import datetime
+
 import pytest
 from src.common.metrics import MetricsCollector
 
@@ -30,6 +32,16 @@ class TestMetricsCollector:
         time.sleep(0.01)
         duration = self.metrics.stop_timer("operation")
         assert duration > 0.005
+
+    def test_snapshot_includes_stable_collection_timestamp(self):
+        self.metrics.increment("requests.total")
+
+        snapshot = self.metrics.snapshot()
+
+        assert snapshot["collected_at"].endswith("Z")
+        parsed = datetime.fromisoformat(snapshot["collected_at"].replace("Z", "+00:00"))
+        assert parsed.tzinfo is not None
+        assert snapshot["counters"]["requests.total"] == 1
 
 # 2019-07-16T09:29:21 update
 
