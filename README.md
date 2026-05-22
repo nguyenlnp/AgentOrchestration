@@ -47,6 +47,14 @@ ao deploy examples/hello-agent.yaml
 ao status --watch
 ```
 
+## Container Builds
+
+The Docker build separates dependency resolution from final packaging:
+
+- `dependency-builder` may access external package sources to build local wheels.
+- `final` must use only copied local artifacts and installs with `RUN --network=none`.
+- CI runs `scripts/validate_docker_network_policy.py Dockerfile` and builds the `final` target with BuildKit enabled so network-fetching final packaging steps are rejected before merge.
+
 ## Documentation
 
 Full documentation at [docs.agent-orchestrator.io](https://docs.agent-orchestrator.io)
