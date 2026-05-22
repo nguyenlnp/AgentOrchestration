@@ -1,11 +1,13 @@
 """API middleware components."""
 
-import time
+import asyncio
 import logging
+import time
 from typing import Callable
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
+from starlette.responses import PlainTextResponse
 
 logger = logging.getLogger(__name__)
 
@@ -42,10 +44,34 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+class TimeoutMiddleware(BaseHTTPMiddleware):
+    def __init__(self, app, timeout_seconds: float = 30.0):
+        super().__init__(app)
+        self.timeout_seconds = timeout_seconds
+
+    async def dispatch(self, request: Request, call_next: Callable) -> Response:
+        request.state.timeout_seconds = self.timeout_seconds
+        try:
+            response = await asyncio.wait_for(call_next(request), timeout=self.timeout_seconds)
+        except asyncio.TimeoutError:
+            logger.warning("Request timed out", extra={"method": request.method, "path": request.url.path})
+            return PlainTextResponse("Request timed out", status_code=504, headers={"X-Request-Timeout": "true"})
+        finally:
+            if hasattr(request.state, "timeout_seconds"):
+                delattr(request.state, "timeout_seconds")
+        response.headers["X-Request-Timeout"] = "false"
+        return response
+
+
 class LoggingMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         start = time.time()
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception:
+            duration = time.time() - start
+            logger.exception("Request failed", extra={"method": request.method, "path": request.url.path, "duration": round(duration, 3)})
+            raise
         duration = time.time() - start
         logger.info(f"{request.method} {request.url.path} {response.status_code} {duration:.3f}s")
         return response
