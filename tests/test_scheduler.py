@@ -36,6 +36,44 @@ class TestTaskScheduler:
         task = asyncio.run(self.scheduler.dequeue())
         assert self.scheduler.fail(task["id"])
 
+    def test_overlapping_schedulers_run_scheduled_job_once(self):
+        old_scheduler = TaskScheduler(instance_id="old", release_id="2026.05.22-old")
+        new_scheduler = TaskScheduler(instance_id="new", release_id="2026.05.22-new")
+        registry = {}
+        executions = {}
+
+        assert old_scheduler.run_scheduled_job_once(
+            "billing-rollup", "2026-05-22T12:45", registry, executions
+        )
+        assert not new_scheduler.run_scheduled_job_once(
+            "billing-rollup", "2026-05-22T12:45", registry, executions
+        )
+
+        assert len(executions) == 1
+        assert executions[("billing-rollup", "2026-05-22T12:45")] == {
+            "instance_id": "old",
+            "release_id": "2026.05.22-old",
+        }
+
+    def test_scheduler_leadership_events_include_release_id(self):
+        scheduler = TaskScheduler(instance_id="worker-a", release_id="release-a")
+        registry = {}
+
+        assert scheduler.acquire_scheduled_job_leadership("maintenance", registry)
+
+        assert registry["maintenance"] == {
+            "instance_id": "worker-a",
+            "release_id": "release-a",
+        }
+        assert scheduler.leadership_events == [
+            {
+                "job_name": "maintenance",
+                "instance_id": "worker-a",
+                "release_id": "release-a",
+                "event": "acquired",
+            }
+        ]
+
 # 2019-01-09T19:07:03 update
 
 # 2019-02-18T12:30:02 update

@@ -1,9 +1,8 @@
 """Task Scheduler — Priority-based task queuing and dispatch."""
 
-import asyncio
 import heapq
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 
@@ -31,11 +30,56 @@ class PriorityQueue:
 
 
 class TaskScheduler:
-    def __init__(self):
+    def __init__(self, instance_id: Optional[str] = None, release_id: Optional[str] = None):
         self._queues: Dict[str, PriorityQueue] = {}
         self._scheduled: Dict[str, float] = {}
         self._in_flight: Dict[str, Dict] = {}
         self._max_retries = 3
+        self.instance_id = instance_id or str(uuid4())
+        self.release_id = release_id or "unknown"
+        self.leadership_events: List[Dict[str, str]] = []
+
+    def acquire_scheduled_job_leadership(
+        self, job_name: str, registry: Dict[str, Dict[str, str]]
+    ) -> bool:
+        current = registry.get(job_name)
+        if current and current.get("instance_id") != self.instance_id:
+            return False
+
+        if not current:
+            registry[job_name] = {
+                "instance_id": self.instance_id,
+                "release_id": self.release_id,
+            }
+            self.leadership_events.append(
+                {
+                    "job_name": job_name,
+                    "instance_id": self.instance_id,
+                    "release_id": self.release_id,
+                    "event": "acquired",
+                }
+            )
+        return True
+
+    def run_scheduled_job_once(
+        self,
+        job_name: str,
+        run_id: str,
+        registry: Dict[str, Dict[str, str]],
+        executions: Dict[Tuple[str, str], Dict[str, str]],
+    ) -> bool:
+        if not self.acquire_scheduled_job_leadership(job_name, registry):
+            return False
+
+        execution_key = (job_name, run_id)
+        if execution_key in executions:
+            return False
+
+        executions[execution_key] = {
+            "instance_id": self.instance_id,
+            "release_id": self.release_id,
+        }
+        return True
 
     def enqueue(self, task: Dict, queue: str = "default", priority: int = 0) -> str:
         task_id = str(uuid4())
