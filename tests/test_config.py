@@ -10,6 +10,16 @@ class TestConfig:
         assert config.get("app.name") == "test"
         assert config.get("app.port") == 8080
 
+    def test_load_rejects_non_object_root(self, tmp_path):
+        config_file = tmp_path / "config.json"
+        config_file.write_text('["not", "an", "object"]')
+        config = Config()
+
+        with pytest.raises(ValueError, match="Config root must be a JSON object"):
+            config.load(str(config_file))
+
+        assert config.to_dict() == {}
+
     def test_default_value(self):
         config = Config()
         assert config.get("nonexistent.key", "default") == "default"
