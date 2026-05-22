@@ -36,6 +36,41 @@ class TestTaskScheduler:
         task = asyncio.run(self.scheduler.dequeue())
         assert self.scheduler.fail(task["id"])
 
+    def test_delayed_task_is_not_returned_before_ready(self):
+        import asyncio
+
+        self.scheduler.schedule({"type": "delayed"}, delay=60, priority=10)
+        self.scheduler.enqueue({"type": "ready"}, priority=1)
+
+        task = asyncio.run(self.scheduler.dequeue())
+
+        assert task is not None
+        assert task["type"] == "ready"
+
+    def test_ready_scheduled_task_preserves_priority(self):
+        import asyncio
+
+        self.scheduler.schedule({"type": "scheduled-high"}, delay=-1, priority=10)
+        self.scheduler.enqueue({"type": "ready-low"}, priority=1)
+
+        task = asyncio.run(self.scheduler.dequeue())
+
+        assert task is not None
+        assert task["type"] == "scheduled-high"
+
+    def test_dequeue_only_promotes_scheduled_tasks_for_requested_queue(self):
+        import asyncio
+
+        self.scheduler.schedule(
+            {"type": "other-queue"}, delay=-1, queue="slow", priority=10
+        )
+
+        assert asyncio.run(self.scheduler.dequeue("default")) is None
+        task = asyncio.run(self.scheduler.dequeue("slow"))
+
+        assert task is not None
+        assert task["type"] == "other-queue"
+
 # 2019-01-09T19:07:03 update
 
 # 2019-02-18T12:30:02 update
