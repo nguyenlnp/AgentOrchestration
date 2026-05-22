@@ -1,8 +1,51 @@
 """Workflow Manager — Defines and executes multi-step agent workflows."""
 
+import logging
+import re
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional
 from uuid import uuid4
+
+
+logger = logging.getLogger(__name__)
+_TEMPLATE_RE = re.compile(r"{{\s*([A-Za-z_][A-Za-z0-9_]*)\s*}}")
+
+
+def _unresolved_template_variables(value: Any, parameters: Dict[str, Any]) -> List[str]:
+    """Return template variables that cannot be resolved from workflow parameters."""
+    missing: List[str] = []
+    if isinstance(value, str):
+        for match in _TEMPLATE_RE.finditer(value):
+            name = match.group(1)
+            if name not in parameters:
+                missing.append(name)
+    elif isinstance(value, dict):
+        for nested in value.values():
+            missing.extend(_unresolved_template_variables(nested, parameters))
+    elif isinstance(value, (list, tuple, set)):
+        for nested in value:
+            missing.extend(_unresolved_template_variables(nested, parameters))
+    return missing
+
+
+def _render_templates(value: Any, parameters: Dict[str, Any]) -> Any:
+    if isinstance(value, str):
+        def replace(match: re.Match[str]) -> str:
+            return str(parameters[match.group(1)])
+
+        return _TEMPLATE_RE.sub(replace, value)
+    if isinstance(value, dict):
+        return {key: _render_templates(nested, parameters) for key, nested in value.items()}
+    if isinstance(value, list):
+        return [_render_templates(nested, parameters) for nested in value]
+    if isinstance(value, tuple):
+        return tuple(_render_templates(nested, parameters) for nested in value)
+    return value
+
+
+class WorkflowTemplateError(ValueError):
+    """Raised when a workflow step contains unresolved template variables."""
+    pass
 
 
 class StepStatus(Enum):
@@ -14,15 +57,32 @@ class StepStatus(Enum):
 
 
 class WorkflowStep:
-    def __init__(self, name: str, handler: Callable, retries: int = 0, timeout: int = 300):
+    def __init__(
+        self,
+        name: str,
+        handler: Callable,
+        retries: int = 0,
+        timeout: int = 300,
+        parameters: Optional[Dict[str, Any]] = None,
+    ):
         self.id = str(uuid4())
         self.name = name
         self.handler = handler
         self.retries = retries
         self.timeout = timeout
+        self.parameters = parameters or {}
         self.status = StepStatus.PENDING
         self.result: Any = None
         self.error: Optional[str] = None
+
+    def render_parameters(self, workflow_parameters: Dict[str, Any]) -> Dict[str, Any]:
+        parameters = {**workflow_parameters, **self.parameters}
+        missing = sorted(set(_unresolved_template_variables(self.parameters, parameters)))
+        if missing:
+            raise WorkflowTemplateError(
+                f"Workflow step '{self.name}' has unresolved template variables: {', '.join(missing)}"
+            )
+        return _render_templates(self.parameters, parameters)
 
 
 class Workflow:
@@ -32,6 +92,7 @@ class Workflow:
         self.description = description
         self.steps: List[WorkflowStep] = []
         self._step_map: Dict[str, WorkflowStep] = {}
+        self.parameters: Dict[str, Any] = {}
         self.status = StepStatus.PENDING
 
     def add_step(self, step: WorkflowStep) -> "Workflow":
@@ -47,8 +108,14 @@ class WorkflowManager:
     def __init__(self):
         self._workflows: Dict[str, Workflow] = {}
 
-    def create_workflow(self, name: str, description: str = "") -> Workflow:
+    def create_workflow(
+        self,
+        name: str,
+        description: str = "",
+        parameters: Optional[Dict[str, Any]] = None,
+    ) -> Workflow:
         workflow = Workflow(name, description)
+        workflow.parameters = parameters or {}
         self._workflows[workflow.id] = workflow
         return workflow
 
@@ -70,9 +137,19 @@ class WorkflowManager:
         for step in workflow.steps:
             step.status = StepStatus.RUNNING
             try:
-                result = step.handler()
+                step_parameters = step.render_parameters(workflow.parameters)
+                result = step.handler(**step_parameters) if step_parameters else step.handler()
                 step.result = result
                 step.status = StepStatus.COMPLETED
+            except WorkflowTemplateError as e:
+                step.error = str(e)
+                step.status = StepStatus.FAILED
+                workflow.status = StepStatus.FAILED
+                logger.warning(
+                    "workflow step rejected unresolved template variables",
+                    extra={"workflow_id": workflow.id, "step_id": step.id},
+                )
+                return False
             except Exception as e:
                 step.error = str(e)
                 step.status = StepStatus.FAILED
