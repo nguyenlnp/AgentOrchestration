@@ -31,6 +31,18 @@ class TestMetricsCollector:
         duration = self.metrics.stop_timer("operation")
         assert duration > 0.005
 
+    def test_reset_clears_all_collected_values(self):
+        self.metrics.increment("requests.total", 3)
+        self.metrics.gauge("memory.usage", 85.5)
+        self.metrics.observe("response.time", 0.5)
+        self.metrics.start_timer("operation")
+
+        self.metrics.reset()
+
+        snapshot = self.metrics.snapshot()
+        assert snapshot == {"counters": {}, "gauges": {}, "histograms": {}}
+        assert self.metrics.stop_timer("operation") == 0.0
+
 # 2019-07-16T09:29:21 update
 
 # 2019-09-09T13:35:42 update
