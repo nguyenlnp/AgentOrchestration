@@ -11,6 +11,37 @@ class TestAgentRegistry:
         assert agent_id is not None
         assert self.registry.count() == 1
 
+    def test_register_rejects_invalid_route_weight_total(self):
+        config = {
+            "routing": {
+                "traffic_split": [
+                    {"target": "worker-a", "weight": 70},
+                    {"target": "worker-b", "weight": 20},
+                ]
+            }
+        }
+
+        with pytest.raises(ValueError, match="weights must total 100"):
+            self.registry.register("test-agent", "worker.processor", config)
+
+        assert self.registry.count() == 0
+
+    def test_register_accepts_valid_route_weight_total(self):
+        config = {
+            "routing": {
+                "traffic_split": [
+                    {"target": "worker-a", "weight": 75},
+                    {"target": "worker-b", "weight": 25},
+                ]
+            }
+        }
+
+        agent_id = self.registry.register("test-agent", "worker.processor", config)
+        agent = self.registry.get(agent_id)
+
+        assert agent is not None
+        assert agent["config"] == config
+
     def test_get_agent(self):
         agent_id = self.registry.register("test-agent", "worker.processor")
         agent = self.registry.get(agent_id)

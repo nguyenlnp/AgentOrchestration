@@ -1,6 +1,5 @@
 """Agent Registry — Manages agent lifecycle and metadata."""
 
-import json
 import time
 import uuid
 from enum import Enum
@@ -23,6 +22,8 @@ class AgentRegistry:
         self._index: Dict[str, List[str]] = {}
 
     def register(self, name: str, agent_type: str, config: Optional[Dict] = None) -> str:
+        config = config or {}
+        self._validate_route_policy(config)
         agent_id = str(uuid.uuid4())
         timestamp = time.time()
         self._agents[agent_id] = {
@@ -30,7 +31,7 @@ class AgentRegistry:
             "name": name,
             "type": agent_type,
             "status": AgentStatus.PENDING.value,
-            "config": config or {},
+            "config": config,
             "created_at": timestamp,
             "updated_at": timestamp,
             "version": "1.0.0",
@@ -41,6 +42,31 @@ class AgentRegistry:
             self._index[group] = []
         self._index[group].append(agent_id)
         return agent_id
+
+    def _validate_route_policy(self, config: Dict[str, Any]) -> None:
+        routing = config.get("routing", {})
+        traffic_split = routing.get("traffic_split") if isinstance(routing, dict) else None
+        if traffic_split is None:
+            return
+        if not isinstance(traffic_split, list) or not traffic_split:
+            raise ValueError("routing.traffic_split must be a non-empty list")
+
+        total_weight = 0
+        seen_targets = set()
+        for route in traffic_split:
+            if not isinstance(route, dict):
+                raise ValueError("routing.traffic_split entries must be objects")
+            target = route.get("target")
+            weight = route.get("weight")
+            if not target or target in seen_targets:
+                raise ValueError("routing.traffic_split targets must be unique and non-empty")
+            if not isinstance(weight, (int, float)) or isinstance(weight, bool) or weight <= 0:
+                raise ValueError("routing.traffic_split weights must be positive numbers")
+            seen_targets.add(target)
+            total_weight += weight
+
+        if abs(total_weight - 100) > 1e-9:
+            raise ValueError("routing.traffic_split weights must total 100")
 
     def get(self, agent_id: str) -> Optional[Dict[str, Any]]:
         return self._agents.get(agent_id)
