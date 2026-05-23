@@ -36,6 +36,28 @@ async def delete_agent(agent_id: str):
     return {"status": "deleted"}
 
 
+@router.put("/agents/{agent_id}/config")
+async def update_agent_config(agent_id: str, config: Dict):
+    try:
+        updated = registry.update_config(agent_id, config)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not updated:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    return {"agent_id": agent_id, "status": "updated"}
+
+
+@router.put("/agents/config/batch")
+async def batch_update_agent_config(updates: List[Dict]):
+    try:
+        results = registry.batch_update_config(updates)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Agent not found: {exc.args[0]}")
+    return {"updates": results}
+
+
 @router.post("/agents/{agent_id}/start")
 async def start_agent(agent_id: str):
     if not registry.update_status(agent_id, AgentStatus.RUNNING):

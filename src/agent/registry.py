@@ -61,6 +61,40 @@ class AgentRegistry:
         self._agents[agent_id]["updated_at"] = time.time()
         return True
 
+    def update_config(self, agent_id: str, config: Dict[str, Any]) -> bool:
+        if not isinstance(config, dict):
+            raise ValueError("config must be an object")
+        if agent_id not in self._agents:
+            return False
+        self._agents[agent_id]["config"] = config.copy()
+        self._agents[agent_id]["updated_at"] = time.time()
+        return True
+
+    def batch_update_config(self, updates: List[Dict[str, Any]]) -> List[Dict[str, str]]:
+        if not isinstance(updates, list) or not updates:
+            raise ValueError("updates must be a non-empty list")
+
+        validated_updates = []
+        for update in updates:
+            if not isinstance(update, dict):
+                raise ValueError("each update must be an object")
+            agent_id = update.get("agent_id")
+            config = update.get("config")
+            if not isinstance(agent_id, str) or not agent_id:
+                raise ValueError("agent_id is required")
+            if agent_id not in self._agents:
+                raise KeyError(agent_id)
+            if not isinstance(config, dict):
+                raise ValueError("config must be an object")
+            validated_updates.append((agent_id, config.copy()))
+
+        results = []
+        for agent_id, config in validated_updates:
+            self._agents[agent_id]["config"] = config
+            self._agents[agent_id]["updated_at"] = time.time()
+            results.append({"agent_id": agent_id, "status": "updated"})
+        return results
+
     def delete(self, agent_id: str) -> bool:
         if agent_id not in self._agents:
             return False

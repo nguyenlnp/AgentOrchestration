@@ -48,6 +48,42 @@ class TestAgentRegistry:
     def test_delete_nonexistent_agent(self):
         assert not self.registry.delete("nonexistent-id")
 
+    def test_batch_update_config_applies_all_valid_updates(self):
+        agent_id = self.registry.register("test-agent", "worker.processor")
+        results = self.registry.batch_update_config([
+            {"agent_id": agent_id, "config": {"retries": 3}}
+        ])
+        assert results == [{"agent_id": agent_id, "status": "updated"}]
+        agent = self.registry.get(agent_id)
+        assert agent is not None
+        assert agent["config"] == {"retries": 3}
+
+    def test_batch_update_config_rejects_missing_agent_without_partial_success(self):
+        valid_agent_id = self.registry.register("test-agent", "worker.processor")
+
+        with pytest.raises(KeyError):
+            self.registry.batch_update_config([
+                {"agent_id": valid_agent_id, "config": {"safe": True}},
+                {"agent_id": "missing-agent", "config": {"unsafe": True}},
+            ])
+
+        agent = self.registry.get(valid_agent_id)
+        assert agent is not None
+        assert agent["config"] == {}
+
+    def test_batch_update_config_rejects_malformed_update_without_partial_success(self):
+        valid_agent_id = self.registry.register("test-agent", "worker.processor")
+
+        with pytest.raises(ValueError):
+            self.registry.batch_update_config([
+                {"agent_id": valid_agent_id, "config": {"safe": True}},
+                {"agent_id": valid_agent_id, "config": "invalid"},
+            ])
+
+        agent = self.registry.get(valid_agent_id)
+        assert agent is not None
+        assert agent["config"] == {}
+
 # 2019-01-23T10:28:57 update
 
 # 2019-01-28T18:15:57 update
