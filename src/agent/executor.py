@@ -1,6 +1,7 @@
 """Agent Executor — Handles task execution within agent sandboxes."""
 
 import asyncio
+import contextvars
 import time
 from typing import Any, Callable, Dict, Optional
 from uuid import uuid4
@@ -16,31 +17,70 @@ class AgentExecutor:
     async def execute(self, agent_id: str, task: Dict[str, Any], handler: Callable) -> str:
         execution_id = str(uuid4())
         async with self._semaphore:
+            parent_context = contextvars.copy_context()
             task_obj = asyncio.create_task(
-                self._run_execution(execution_id, agent_id, task, handler)
+                self._run_execution(execution_id, agent_id, task, handler),
+                context=parent_context.copy(),
             )
             self._active_tasks[execution_id] = task_obj
             try:
                 result = await task_obj
                 self._results[execution_id] = result
+            except asyncio.CancelledError:
+                self._results[execution_id] = self._terminal_result(
+                    execution_id, agent_id, task, "cancelled"
+                )
             except Exception as e:
-                self._results[execution_id] = {"error": str(e)}
+                self._results[execution_id] = self._terminal_result(
+                    execution_id, agent_id, task, "failed", error=str(e)
+                )
             finally:
                 self._active_tasks.pop(execution_id, None)
         return execution_id
 
     async def _run_execution(self, exec_id: str, agent_id: str, task: Dict, handler: Callable) -> Any:
         start = time.time()
-        result = await handler(agent_id, task)
+        execution_context = contextvars.copy_context()
+        try:
+            result = await handler(agent_id, task)
+        finally:
+            self._restore_context(execution_context)
         duration = time.time() - start
         return {
             "execution_id": exec_id,
             "agent_id": agent_id,
             "task_id": task.get("id"),
+            "status": "completed",
             "result": result,
             "duration": duration,
             "timestamp": time.time(),
         }
+
+    def _terminal_result(
+        self,
+        exec_id: str,
+        agent_id: str,
+        task: Dict,
+        status: str,
+        error: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        result = {
+            "execution_id": exec_id,
+            "agent_id": agent_id,
+            "task_id": task.get("id"),
+            "status": status,
+            "timestamp": time.time(),
+        }
+        if error is not None:
+            result["error"] = error
+        return result
+
+    def _restore_context(self, snapshot: contextvars.Context) -> None:
+        for variable, value in snapshot.items():
+            variable.set(value)
+        for variable in contextvars.copy_context():
+            if variable not in snapshot:
+                variable.set(None)
 
     def get_result(self, execution_id: str) -> Optional[Any]:
         return self._results.get(execution_id)
