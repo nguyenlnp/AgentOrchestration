@@ -1,12 +1,45 @@
 """API route definitions."""
 
 from fastapi import APIRouter, HTTPException, Depends
-from typing import List, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from src.agent import AgentRegistry, AgentStatus
+from src.api.webhooks import WebhookRegistry
 
 router = APIRouter()
 registry = AgentRegistry()
+webhooks = WebhookRegistry()
+
+
+@router.post("/webhooks")
+async def register_webhook(workspace_id: str, url: str, events: Optional[List[str]] = None):
+    try:
+        return webhooks.register(workspace_id, url, events or ["*"])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/webhooks/{endpoint_id}/deliver")
+async def deliver_webhook(endpoint_id: str, workspace_id: str, event: str, payload: Dict[str, Any]):
+    try:
+        return webhooks.deliver(endpoint_id, workspace_id, event, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.post("/webhooks/{endpoint_id}/rotate")
+async def rotate_webhook(endpoint_id: str, workspace_id: str):
+    if not webhooks.rotate(endpoint_id, workspace_id):
+        raise HTTPException(status_code=404, detail="Webhook endpoint not found")
+    return {"status": "rotated"}
+
+
+@router.post("/webhooks/{endpoint_id}/enabled")
+async def set_webhook_enabled(endpoint_id: str, workspace_id: str, enabled: bool):
+    if not webhooks.set_enabled(endpoint_id, workspace_id, enabled):
+        raise HTTPException(status_code=404, detail="Webhook endpoint not found")
+    return {"status": "updated"}
+
 
 
 @router.get("/agents")
