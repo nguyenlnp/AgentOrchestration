@@ -17,6 +17,10 @@ class AgentStatus(Enum):
 
 
 class AgentRegistry:
+    TERMINAL_STATUSES = frozenset(
+        {AgentStatus.STOPPED.value, AgentStatus.FAILED.value, AgentStatus.TERMINATED.value}
+    )
+
     def __init__(self, storage_backend: str = "memory"):
         self.storage_backend = storage_backend
         self._agents: Dict[str, Dict[str, Any]] = {}
@@ -57,8 +61,25 @@ class AgentRegistry:
     def update_status(self, agent_id: str, status: AgentStatus) -> bool:
         if agent_id not in self._agents:
             return False
+        current_status = self._agents[agent_id]["status"]
+        if current_status in self.TERMINAL_STATUSES and status.value not in self.TERMINAL_STATUSES:
+            return False
         self._agents[agent_id]["status"] = status.value
         self._agents[agent_id]["updated_at"] = time.time()
+        return True
+
+    def record_heartbeat(self, agent_id: str, timestamp: Optional[float] = None) -> bool:
+        if agent_id not in self._agents:
+            return False
+        agent = self._agents[agent_id]
+        if agent["status"] in self.TERMINAL_STATUSES:
+            return False
+
+        heartbeat_at = time.time() if timestamp is None else timestamp
+        agent["last_heartbeat_at"] = heartbeat_at
+        agent["updated_at"] = heartbeat_at
+        if agent["status"] == AgentStatus.PAUSED.value:
+            agent["status"] = AgentStatus.RUNNING.value
         return True
 
     def delete(self, agent_id: str) -> bool:
