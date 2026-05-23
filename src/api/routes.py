@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException, Depends
 from typing import List, Dict, Optional
 
 from src.agent import AgentRegistry, AgentStatus
+from src.api.trace_explorer import query_traces
 
 router = APIRouter()
 registry = AgentRegistry()
@@ -53,6 +54,15 @@ async def stop_agent(agent_id: str):
 @router.get("/agents/count")
 async def agent_count():
     return {"count": registry.count()}
+
+
+@router.post("/traces/query")
+async def trace_query(payload: Dict):
+    workspace_id = payload.get("workspace_id")
+    if not isinstance(workspace_id, str):
+        raise HTTPException(status_code=400, detail="workspace_id is required")
+    filters = payload.get("filters", {})
+    return {"traces": query_traces(workspace_id=workspace_id, filters=filters)}
 
 # 2019-03-18T11:10:18 update
 
