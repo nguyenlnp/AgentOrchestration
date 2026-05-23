@@ -1,12 +1,26 @@
 """API route definitions."""
 
 from fastapi import APIRouter, HTTPException, Depends
-from typing import List, Dict, Optional
+from pydantic import BaseModel, Field
+from typing import Any, Dict, List, Optional
 
 from src.agent import AgentRegistry, AgentStatus
+from src.api.webhooks import deliver_event, webhook_store
 
 router = APIRouter()
 registry = AgentRegistry()
+
+
+class WebhookSubscriptionRequest(BaseModel):
+    workspace_id: str
+    target_url: str
+    filters: Dict[str, Any] = Field(default_factory=dict)
+
+
+class WebhookDeliveryRequest(BaseModel):
+    workspace_id: str
+    event_id: str
+    payload: Dict[str, Any]
 
 
 @router.get("/agents")
@@ -53,6 +67,25 @@ async def stop_agent(agent_id: str):
 @router.get("/agents/count")
 async def agent_count():
     return {"count": registry.count()}
+
+
+@router.post("/webhooks/subscriptions")
+async def create_webhook_subscription(request: WebhookSubscriptionRequest):
+    return webhook_store.create_subscription(
+        workspace_id=request.workspace_id,
+        target_url=request.target_url,
+        filters=request.filters,
+    )
+
+
+@router.post("/webhooks/subscriptions/{subscription_id}/disable")
+async def disable_webhook_subscription(subscription_id: str, workspace_id: str):
+    return webhook_store.disable_subscription(subscription_id, workspace_id)
+
+
+@router.post("/webhooks/deliveries")
+async def create_webhook_delivery(request: WebhookDeliveryRequest):
+    return {"deliveries": deliver_event(request.workspace_id, request.event_id, request.payload)}
 
 # 2019-03-18T11:10:18 update
 
