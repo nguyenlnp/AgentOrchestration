@@ -2,12 +2,43 @@
 
 import time
 import logging
+from contextvars import ContextVar
 from typing import Callable
+from uuid import uuid4
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 
 logger = logging.getLogger(__name__)
+
+request_context: ContextVar[dict] = ContextVar("request_context", default={})
+
+
+def get_request_context() -> dict:
+    """Return a copy of the current request-local context."""
+    return dict(request_context.get())
+
+
+class RequestContextMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next: Callable) -> Response:
+        workspace_id = request.headers.get("X-Workspace-ID")
+        role = request.headers.get("X-Role")
+        correlation_id = request.headers.get("X-Correlation-ID") or str(uuid4())
+
+        if bool(workspace_id) != bool(role):
+            return Response(status_code=400, content="Workspace and role headers are required together")
+
+        token = request_context.set({
+            "workspace_id": workspace_id,
+            "role": role,
+            "correlation_id": correlation_id,
+        })
+        try:
+            response = await call_next(request)
+            response.headers["X-Correlation-ID"] = correlation_id
+            return response
+        finally:
+            request_context.reset(token)
 
 
 class AuthMiddleware(BaseHTTPMiddleware):
