@@ -1,5 +1,19 @@
+import builtins
+
 import pytest
 from src.common.metrics import MetricsCollector
+
+
+class RecordingLock:
+    def __init__(self):
+        self.held = False
+
+    def __enter__(self):
+        self.held = True
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.held = False
 
 
 class TestMetricsCollector:
@@ -23,6 +37,24 @@ class TestMetricsCollector:
         snapshot = self.metrics.snapshot()
         assert snapshot["histograms"]["response.time"]["count"] == 2
         assert snapshot["histograms"]["response.time"]["avg"] == 1.0
+
+    def test_snapshot_formats_histograms_outside_lock(self, monkeypatch):
+        lock = RecordingLock()
+        self.metrics._lock = lock
+        self.metrics.observe("response.time", 0.5)
+        self.metrics.observe("response.time", 1.5)
+
+        original_sum = builtins.sum
+
+        def assert_unlocked_sum(values):
+            assert lock.held is False
+            return original_sum(values)
+
+        monkeypatch.setattr(builtins, "sum", assert_unlocked_sum)
+
+        snapshot = self.metrics.snapshot()
+
+        assert snapshot["histograms"]["response.time"]["sum"] == 2.0
 
     def test_timer(self):
         self.metrics.start_timer("operation")
