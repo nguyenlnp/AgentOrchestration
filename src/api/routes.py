@@ -1,12 +1,34 @@
 """API route definitions."""
 
-from fastapi import APIRouter, HTTPException, Depends
-from typing import List, Dict, Optional
+from fastapi import APIRouter, Depends, Header, HTTPException
+from typing import Dict, Optional
 
 from src.agent import AgentRegistry, AgentStatus
+from src.api.streaming import CursorAccessError, StreamingUpdateService
 
 router = APIRouter()
 registry = AgentRegistry()
+streaming_updates = StreamingUpdateService()
+
+
+async def require_stream_context(
+    x_workspace_id: Optional[str] = Header(default=None),
+    x_active_role: Optional[str] = Header(default=None),
+):
+    if not x_workspace_id or not x_active_role:
+        raise HTTPException(status_code=400, detail="workspace and role headers are required")
+    return x_workspace_id, x_active_role
+
+
+@router.get("/streaming/updates/{cursor_id}")
+async def get_streaming_updates(cursor_id: str, context=Depends(require_stream_context)):
+    workspace_id, role = context
+    try:
+        return streaming_updates.get_updates(cursor_id, workspace_id, role)
+    except CursorAccessError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Cursor not found") from exc
 
 
 @router.get("/agents")
