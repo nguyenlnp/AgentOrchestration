@@ -1,10 +1,9 @@
 """Agent Registry — Manages agent lifecycle and metadata."""
 
-import json
 import time
 import uuid
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 
 class AgentStatus(Enum):
@@ -21,6 +20,9 @@ class AgentRegistry:
         self.storage_backend = storage_backend
         self._agents: Dict[str, Dict[str, Any]] = {}
         self._index: Dict[str, List[str]] = {}
+        self._resolution_cache: Dict[str, Dict[str, Any]] = {}
+        self._authorized_groups: Optional[Set[str]] = None
+        self.audit_log: List[Dict[str, Any]] = []
 
     def register(self, name: str, agent_type: str, config: Optional[Dict] = None) -> str:
         agent_id = str(uuid.uuid4())
@@ -42,6 +44,29 @@ class AgentRegistry:
         self._index[group].append(agent_id)
         return agent_id
 
+    def set_authorized_groups(self, groups: Optional[List[str]]) -> None:
+        self._authorized_groups = set(groups) if groups is not None else None
+        self._resolution_cache.clear()
+        self._audit(
+            "authorization_policy_changed",
+            groups=sorted(self._authorized_groups) if self._authorized_groups is not None else None,
+        )
+
+    def resolve(self, group: str) -> Optional[Dict[str, Any]]:
+        cached = self._resolution_cache.get(group)
+        if cached and self._is_agent_authorized(cached):
+            return cached
+        if cached:
+            self._resolution_cache.pop(group, None)
+            self._audit("cached_resolution_rejected", group=group, reason="authorization_changed")
+
+        for agent in self.list(group=group):
+            if self._is_agent_authorized(agent):
+                self._resolution_cache[group] = agent
+                return agent
+        self._audit("resolution_denied", group=group, reason="unauthorized_or_missing")
+        return None
+
     def get(self, agent_id: str) -> Optional[Dict[str, Any]]:
         return self._agents.get(agent_id)
 
@@ -59,6 +84,7 @@ class AgentRegistry:
             return False
         self._agents[agent_id]["status"] = status.value
         self._agents[agent_id]["updated_at"] = time.time()
+        self._invalidate_agent_cache(agent_id)
         return True
 
     def delete(self, agent_id: str) -> bool:
@@ -68,10 +94,23 @@ class AgentRegistry:
         group = agent["type"].split(".")[0]
         if group in self._index and agent_id in self._index[group]:
             self._index[group].remove(agent_id)
+        self._invalidate_agent_cache(agent_id)
         return True
 
     def count(self) -> int:
         return len(self._agents)
+
+    def _is_agent_authorized(self, agent: Dict[str, Any]) -> bool:
+        group = agent["type"].split(".")[0]
+        return self._authorized_groups is None or group in self._authorized_groups
+
+    def _invalidate_agent_cache(self, agent_id: str) -> None:
+        for group, agent in list(self._resolution_cache.items()):
+            if agent.get("id") == agent_id:
+                self._resolution_cache.pop(group, None)
+
+    def _audit(self, event: str, **fields: Any) -> None:
+        self.audit_log.append({"event": event, "timestamp": time.time(), **fields})
 
 # 2019-01-29T11:24:49 update
 

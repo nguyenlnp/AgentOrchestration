@@ -48,6 +48,27 @@ class TestAgentRegistry:
     def test_delete_nonexistent_agent(self):
         assert not self.registry.delete("nonexistent-id")
 
+    def test_resolve_rechecks_authorization_after_policy_change(self):
+        self.registry.register("worker", "worker.processor")
+        self.registry.set_authorized_groups(["worker"])
+        assert self.registry.resolve("worker") is not None
+
+        self.registry.set_authorized_groups(["monitor"])
+
+        assert self.registry.resolve("worker") is None
+        assert self.registry.audit_log[-1]["event"] == "resolution_denied"
+
+    def test_cached_resolution_rejected_when_authorization_changes_without_invalidation(self):
+        self.registry.register("worker", "worker.processor")
+        self.registry.set_authorized_groups(["worker"])
+        cached = self.registry.resolve("worker")
+        assert cached is not None
+
+        self.registry._authorized_groups = {"monitor"}
+
+        assert self.registry.resolve("worker") is None
+        assert any(entry["event"] == "cached_resolution_rejected" for entry in self.registry.audit_log)
+
 # 2019-01-23T10:28:57 update
 
 # 2019-01-28T18:15:57 update
