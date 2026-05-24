@@ -5,7 +5,7 @@ import signal
 import subprocess
 import logging
 from enum import Enum
-from typing import Dict, Optional
+from typing import Callable, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -19,13 +19,29 @@ class RuntimeState(Enum):
 
 
 class AgentRuntime:
-    def __init__(self):
+    def __init__(self, policy_engine: Optional[Callable[[str, list, Optional[Dict]], bool]] = None):
         self._processes: Dict[str, subprocess.Popen] = {}
         self._states: Dict[str, RuntimeState] = {}
+        self._terminal_outcomes: Dict[str, str] = {}
+        self._policy_engine = policy_engine
+
+    def _policy_allows_start(self, agent_id: str, command: list, env: Optional[Dict]) -> bool:
+        if self._policy_engine is None:
+            return True
+        try:
+            return bool(self._policy_engine(agent_id, command, env))
+        except Exception as exc:
+            self._states[agent_id] = RuntimeState.CRASHED
+            self._terminal_outcomes[agent_id] = "policy_unavailable"
+            logger.error("Policy engine unavailable for agent %s: %s", agent_id, exc)
+            return False
 
     def start(self, agent_id: str, command: list, env: Optional[Dict] = None) -> bool:
         if agent_id in self._processes and self._processes[agent_id].poll() is None:
             logger.warning(f"Agent {agent_id} is already running")
+            return False
+
+        if not self._policy_allows_start(agent_id, command, env):
             return False
 
         self._states[agent_id] = RuntimeState.STARTING
@@ -47,6 +63,7 @@ class AgentRuntime:
             return True
         except Exception as e:
             self._states[agent_id] = RuntimeState.CRASHED
+            self._terminal_outcomes[agent_id] = "start_failed"
             logger.error(f"Failed to start agent {agent_id}: {e}")
             return False
 
@@ -64,6 +81,7 @@ class AgentRuntime:
             proc.wait()
 
         self._states[agent_id] = RuntimeState.STOPPED
+        self._terminal_outcomes[agent_id] = "stopped"
         logger.info(f"Agent {agent_id} stopped")
         return True
 
@@ -71,7 +89,11 @@ class AgentRuntime:
         proc = self._processes.get(agent_id)
         if proc and proc.poll() is not None:
             self._states[agent_id] = RuntimeState.CRASHED
+            self._terminal_outcomes.setdefault(agent_id, "crashed")
         return self._states.get(agent_id, RuntimeState.STOPPED)
+
+    def get_terminal_outcome(self, agent_id: str) -> Optional[str]:
+        return self._terminal_outcomes.get(agent_id)
 
     def is_running(self, agent_id: str) -> bool:
         proc = self._processes.get(agent_id)
