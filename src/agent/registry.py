@@ -4,6 +4,7 @@ import json
 import time
 import uuid
 from enum import Enum
+from pathlib import PurePosixPath
 from typing import Any, Dict, List, Optional
 
 
@@ -21,8 +22,23 @@ class AgentRegistry:
         self.storage_backend = storage_backend
         self._agents: Dict[str, Dict[str, Any]] = {}
         self._index: Dict[str, List[str]] = {}
+        self._audit: List[Dict[str, Any]] = []
+
+    def _record_audit(self, action: str, reason: str, **metadata: Any) -> None:
+        self._audit.append({"action": action, "reason": reason, "timestamp": time.time(), **metadata})
+
+    def audit_log(self) -> List[Dict[str, Any]]:
+        return list(self._audit)
+
+    def _validate_handler_name(self, handler_name: str) -> None:
+        path = PurePosixPath(handler_name.replace("\\", "/"))
+        parts = path.parts
+        if path.is_absolute() or ".." in parts or any(part in {"", "."} for part in parts):
+            self._record_audit("reject_handler", "unsafe_handler_path", handler_name=handler_name)
+            raise ValueError("handler name must be a safe relative plugin path")
 
     def register(self, name: str, agent_type: str, config: Optional[Dict] = None) -> str:
+        self._validate_handler_name(agent_type)
         agent_id = str(uuid.uuid4())
         timestamp = time.time()
         self._agents[agent_id] = {

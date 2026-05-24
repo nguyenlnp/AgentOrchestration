@@ -11,6 +11,14 @@ class TestAgentRegistry:
         assert agent_id is not None
         assert self.registry.count() == 1
 
+    @pytest.mark.parametrize("handler_name", ["../worker.processor", "/worker.processor", "worker/../../secret", "worker\\..\\secret"])
+    def test_register_rejects_path_traversal_handler_names(self, handler_name):
+        with pytest.raises(ValueError):
+            self.registry.register("test-agent", handler_name)
+
+        assert self.registry.count() == 0
+        assert self.registry.audit_log()[-1]["reason"] == "unsafe_handler_path"
+
     def test_get_agent(self):
         agent_id = self.registry.register("test-agent", "worker.processor")
         agent = self.registry.get(agent_id)
