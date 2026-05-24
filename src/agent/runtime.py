@@ -4,8 +4,11 @@ import os
 import signal
 import subprocess
 import logging
+import threading
 from enum import Enum
 from typing import Dict, Optional
+
+from src.common.metrics import MetricsCollector
 
 logger = logging.getLogger(__name__)
 
@@ -14,6 +17,8 @@ class RuntimeState(Enum):
     STOPPED = "stopped"
     STARTING = "starting"
     RUNNING = "running"
+    PAUSED = "paused"
+    RESUMING = "resuming"
     STOPPING = "stopping"
     CRASHED = "crashed"
 
@@ -22,56 +27,116 @@ class AgentRuntime:
     def __init__(self):
         self._processes: Dict[str, subprocess.Popen] = {}
         self._states: Dict[str, RuntimeState] = {}
+        self._resume_attempts: Dict[str, int] = {}
+        self._state_versions: Dict[str, int] = {}
+        self._lock = threading.RLock()
+        self.metrics = MetricsCollector()
 
     def start(self, agent_id: str, command: list, env: Optional[Dict] = None) -> bool:
-        if agent_id in self._processes and self._processes[agent_id].poll() is None:
-            logger.warning(f"Agent {agent_id} is already running")
-            return False
+        with self._lock:
+            if agent_id in self._processes and self._processes[agent_id].poll() is None:
+                logger.warning(f"Agent {agent_id} is already running")
+                return False
 
-        self._states[agent_id] = RuntimeState.STARTING
-        process_env = os.environ.copy()
-        if env:
-            process_env.update(env)
-        process_env["AO_AGENT_ID"] = agent_id
+            self._set_state(agent_id, RuntimeState.STARTING)
+            process_env = os.environ.copy()
+            if env:
+                process_env.update(env)
+            process_env["AO_AGENT_ID"] = agent_id
 
-        try:
-            proc = subprocess.Popen(
-                command,
-                env=process_env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
-            self._processes[agent_id] = proc
-            self._states[agent_id] = RuntimeState.RUNNING
-            logger.info(f"Agent {agent_id} started (PID: {proc.pid})")
+            try:
+                proc = subprocess.Popen(
+                    command,
+                    env=process_env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                self._processes[agent_id] = proc
+                self._resume_attempts.pop(agent_id, None)
+                self._set_state(agent_id, RuntimeState.RUNNING)
+                logger.info(f"Agent {agent_id} started (PID: {proc.pid})")
+                return True
+            except Exception as e:
+                self._set_state(agent_id, RuntimeState.CRASHED)
+                logger.error(f"Failed to start agent {agent_id}: {e}")
+                return False
+
+    def pause(self, agent_id: str) -> bool:
+        with self._lock:
+            proc = self._processes.get(agent_id)
+            if not proc or proc.poll() is not None:
+                return False
+            if self._states.get(agent_id) != RuntimeState.RUNNING:
+                return False
+            proc.send_signal(signal.SIGSTOP)
+            self._set_state(agent_id, RuntimeState.PAUSED)
+            logger.info(f"Agent {agent_id} paused")
             return True
-        except Exception as e:
-            self._states[agent_id] = RuntimeState.CRASHED
-            logger.error(f"Failed to start agent {agent_id}: {e}")
-            return False
+
+    def resume(self, agent_id: str, expected_version: Optional[int] = None) -> bool:
+        with self._lock:
+            proc = self._processes.get(agent_id)
+            current_state = self.get_state(agent_id)
+            current_version = self._state_versions.get(agent_id, 0)
+            if expected_version is not None and expected_version != current_version:
+                self.metrics.increment("runtime_resume_rejected_stale_version")
+                logger.warning(
+                    "Rejected stale resume for agent %s at version %s (expected %s)",
+                    agent_id,
+                    current_version,
+                    expected_version,
+                )
+                return False
+            if current_state != RuntimeState.PAUSED or not proc or proc.poll() is not None:
+                self.metrics.increment("runtime_resume_rejected_invalid_state")
+                logger.warning("Rejected resume for agent %s in state %s", agent_id, current_state.value)
+                return False
+            if self._resume_attempts.get(agent_id, 0) >= 1:
+                self.metrics.increment("runtime_resume_rejected_duplicate")
+                logger.warning("Rejected duplicate resume for agent %s", agent_id)
+                return False
+
+            self._resume_attempts[agent_id] = self._resume_attempts.get(agent_id, 0) + 1
+            self._set_state(agent_id, RuntimeState.RESUMING)
+            proc.send_signal(signal.SIGCONT)
+            self._set_state(agent_id, RuntimeState.RUNNING)
+            logger.info(f"Agent {agent_id} resumed")
+            return True
 
     def stop(self, agent_id: str, timeout: int = 10) -> bool:
-        proc = self._processes.get(agent_id)
-        if not proc or proc.poll() is not None:
-            return False
+        with self._lock:
+            proc = self._processes.get(agent_id)
+            if not proc or proc.poll() is not None:
+                return False
 
-        self._states[agent_id] = RuntimeState.STOPPING
-        proc.send_signal(signal.SIGTERM)
-        try:
-            proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+            self._set_state(agent_id, RuntimeState.STOPPING)
+            proc.send_signal(signal.SIGTERM)
+            try:
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
 
-        self._states[agent_id] = RuntimeState.STOPPED
-        logger.info(f"Agent {agent_id} stopped")
-        return True
+            self._resume_attempts.pop(agent_id, None)
+            self._set_state(agent_id, RuntimeState.STOPPED)
+            logger.info(f"Agent {agent_id} stopped")
+            return True
 
     def get_state(self, agent_id: str) -> RuntimeState:
         proc = self._processes.get(agent_id)
         if proc and proc.poll() is not None:
-            self._states[agent_id] = RuntimeState.CRASHED
+            self._set_state(agent_id, RuntimeState.CRASHED)
         return self._states.get(agent_id, RuntimeState.STOPPED)
+
+    def get_state_version(self, agent_id: str) -> int:
+        return self._state_versions.get(agent_id, 0)
+
+    def _set_state(self, agent_id: str, state: RuntimeState) -> None:
+        if self._states.get(agent_id) == state:
+            return
+        self._states[agent_id] = state
+        self._state_versions[agent_id] = self._state_versions.get(agent_id, 0) + 1
+        self.metrics.increment(f"runtime_state_transition_{state.value}")
 
     def is_running(self, agent_id: str) -> bool:
         proc = self._processes.get(agent_id)
