@@ -36,6 +36,18 @@ class AgentSandbox:
     def get_path(self, agent_id: str) -> Optional[Path]:
         return self._sandboxes.get(agent_id)
 
+    def safe_child_path(self, agent_id: str, child_path: str | os.PathLike[str]) -> Path:
+        """Return a validated child path that stays inside the agent sandbox."""
+        sandbox = self.get_path(agent_id)
+        if sandbox is None:
+            raise KeyError(f"Sandbox does not exist for agent {agent_id!r}")
+
+        candidate = (sandbox / Path(child_path)).resolve(strict=False)
+        root = sandbox.resolve(strict=False)
+        if candidate == root or root in candidate.parents:
+            return candidate
+        raise ValueError("Child path escapes the agent sandbox")
+
     def apply_limits(self, agent_id: str, limits: ResourceLimits) -> None:
         try:
             resource.setrlimit(resource.RLIMIT_CPU, (limits.cpu_time, limits.cpu_time))
