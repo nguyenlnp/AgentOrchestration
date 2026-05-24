@@ -7,7 +7,7 @@ from src.common.config import Config
 from src.common.logging import configure_logging
 
 
-def cli():
+def build_parser():
     parser = argparse.ArgumentParser(description="Agent Orchestrator CLI")
     parser.add_argument("--config", "-c", help="Path to config file")
     parser.add_argument("--verbose", "-v", action="store_true", help="Enable verbose output")
@@ -26,29 +26,64 @@ def cli():
     logs_parser = subparsers.add_parser("logs", help="View agent logs")
     logs_parser.add_argument("agent_id", help="Agent ID")
     logs_parser.add_argument("--tail", "-t", type=int, default=50, help="Number of lines")
+    return parser
 
-    args = parser.parse_args()
+
+def handle_init(args):
+    print(f"Initializing project: {args.name}")
+    return 0
+
+
+def deploy_agent(manifest):
+    print(f"Deploying agent from manifest: {manifest}")
+    return True
+
+
+def handle_deploy(args):
+    try:
+        deployed = deploy_agent(args.manifest)
+    except Exception as exc:
+        print(f"Deploy failed: {exc}", file=sys.stderr)
+        return 1
+    return 0 if deployed else 1
+
+
+def handle_status(args):
+    print("Checking agent status...")
+    return 0
+
+
+def handle_logs(args):
+    print(f"Fetching logs for agent: {args.agent_id}")
+    return 0
+
+
+COMMAND_HANDLERS = {
+    "init": handle_init,
+    "deploy": handle_deploy,
+    "status": handle_status,
+    "logs": handle_logs,
+}
+
+
+def cli(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
 
     if args.verbose:
         configure_logging("DEBUG")
     else:
         configure_logging("INFO")
 
-    if args.command == "init":
-        print(f"Initializing project: {args.name}")
-    elif args.command == "deploy":
-        print(f"Deploying agent from manifest: {args.manifest}")
-    elif args.command == "status":
-        print("Checking agent status...")
-    elif args.command == "logs":
-        print(f"Fetching logs for agent: {args.agent_id}")
-    else:
+    handler = COMMAND_HANDLERS.get(args.command)
+    if handler is None:
         parser.print_help()
-        sys.exit(1)
+        return 1
+    return handler(args)
 
 
 if __name__ == "__main__":
-    cli()
+    sys.exit(cli())
 
 # 2019-01-03T18:44:00 update
 
