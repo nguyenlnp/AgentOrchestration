@@ -11,6 +11,31 @@ class TestAgentRegistry:
         assert agent_id is not None
         assert self.registry.count() == 1
 
+    def test_register_agent_rejects_unknown_config_fields(self):
+        with pytest.raises(ValueError, match="unknown registry config field"):
+            self.registry.register(
+                "test-agent",
+                "worker.processor",
+                {"timeout": 30, "stale_handler": "worker.old"},
+            )
+
+        assert self.registry.count() == 0
+        audit_events = self.registry.audit_log()
+        assert audit_events[-1]["event"] == "registry_config_rejected"
+        assert audit_events[-1]["details"] == {"unknown_fields": ["stale_handler"]}
+
+    def test_register_agent_accepts_known_config_fields(self):
+        agent_id = self.registry.register(
+            "test-agent",
+            "worker.processor",
+            {"timeout": 30, "retries": 2, "enabled": True},
+        )
+
+        agent = self.registry.get(agent_id)
+        assert agent is not None
+        assert agent["config"] == {"timeout": 30, "retries": 2, "enabled": True}
+        assert self.registry.audit_log() == []
+
     def test_get_agent(self):
         agent_id = self.registry.register("test-agent", "worker.processor")
         agent = self.registry.get(agent_id)

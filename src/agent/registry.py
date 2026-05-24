@@ -1,10 +1,9 @@
 """Agent Registry — Manages agent lifecycle and metadata."""
 
-import json
 import time
 import uuid
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 
 class AgentStatus(Enum):
@@ -17,12 +16,27 @@ class AgentStatus(Enum):
 
 
 class AgentRegistry:
+    ALLOWED_CONFIG_FIELDS: Set[str] = {
+        "description",
+        "enabled",
+        "endpoint",
+        "environment",
+        "labels",
+        "metadata",
+        "priority",
+        "retries",
+        "timeout",
+        "version",
+    }
+
     def __init__(self, storage_backend: str = "memory"):
         self.storage_backend = storage_backend
         self._agents: Dict[str, Dict[str, Any]] = {}
         self._index: Dict[str, List[str]] = {}
+        self._audit_log: List[Dict[str, Any]] = []
 
     def register(self, name: str, agent_type: str, config: Optional[Dict] = None) -> str:
+        config = self._validate_config(config)
         agent_id = str(uuid.uuid4())
         timestamp = time.time()
         self._agents[agent_id] = {
@@ -30,7 +44,7 @@ class AgentRegistry:
             "name": name,
             "type": agent_type,
             "status": AgentStatus.PENDING.value,
-            "config": config or {},
+            "config": config,
             "created_at": timestamp,
             "updated_at": timestamp,
             "version": "1.0.0",
@@ -41,6 +55,29 @@ class AgentRegistry:
             self._index[group] = []
         self._index[group].append(agent_id)
         return agent_id
+
+    def _validate_config(self, config: Optional[Dict]) -> Dict[str, Any]:
+        if config is None:
+            return {}
+        if not isinstance(config, dict):
+            raise ValueError("agent config must be a dictionary")
+
+        unknown_fields = sorted(set(config) - self.ALLOWED_CONFIG_FIELDS)
+        if unknown_fields:
+            self._record_audit(
+                "registry_config_rejected",
+                {"unknown_fields": unknown_fields},
+            )
+            raise ValueError(
+                "unknown registry config field(s): " + ", ".join(unknown_fields)
+            )
+        return dict(config)
+
+    def _record_audit(self, event: str, details: Dict[str, Any]) -> None:
+        self._audit_log.append({"event": event, "details": details, "timestamp": time.time()})
+
+    def audit_log(self) -> List[Dict[str, Any]]:
+        return list(self._audit_log)
 
     def get(self, agent_id: str) -> Optional[Dict[str, Any]]:
         return self._agents.get(agent_id)
