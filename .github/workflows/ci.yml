@@ -27,3 +27,98 @@ jobs:
         run: uv run pytest --cov=src tests/
       - name: Lint
         run: uv run flake8 src/ tests/
+
+  build-worker-images:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: scheduler-worker
+            dockerfile: infra/images/scheduler-worker.Dockerfile
+          - image: executor-worker
+            dockerfile: infra/images/executor-worker.Dockerfile
+          - image: sidecar-worker
+            dockerfile: infra/images/sidecar-worker.Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate image matrix entry
+        run: |
+          case "${{ matrix.image }}" in
+            scheduler-worker|executor-worker|sidecar-worker) ;;
+            *) echo "Unsupported image: ${{ matrix.image }}" >&2; exit 1 ;;
+          esac
+      - name: Build worker image
+        id: build
+        run: |
+          image="ghcr.io/${{ github.repository }}/${{ matrix.image }}:${{ github.sha }}"
+          docker build --iidfile image.digest -f "${{ matrix.dockerfile }}" -t "$image" .
+          echo "digest=$(cat image.digest)" >> "$GITHUB_OUTPUT"
+      - name: Upload image digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-digest-${{ matrix.image }}
+          path: image.digest
+
+  scan-worker-images:
+    runs-on: ubuntu-latest
+    needs: build-worker-images
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: scheduler-worker
+          - image: executor-worker
+          - image: sidecar-worker
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate scan coverage
+        run: python scripts/validate_image_scan_matrix.py
+      - name: Validate image matrix entry
+        run: |
+          case "${{ matrix.image }}" in
+            scheduler-worker|executor-worker|sidecar-worker) ;;
+            *) echo "Unsupported image: ${{ matrix.image }}" >&2; exit 1 ;;
+          esac
+      - name: Download built image digest
+        uses: actions/download-artifact@v4
+        with:
+          name: image-digest-${{ matrix.image }}
+      - name: Read digest
+        id: digest
+        run: echo "value=$(cat image.digest)" >> "$GITHUB_OUTPUT"
+      - name: Scan worker image digest
+        uses: aquasecurity/trivy-action@0.24.0
+        with:
+          image-ref: ${{ matrix.image }}@${{ steps.digest.outputs.value }}
+          format: sarif
+          output: scan-results/${{ matrix.image }}.sarif
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: os,library
+      - name: Upload scan result
+        uses: actions/upload-artifact@v4
+        with:
+          name: scan-result-${{ matrix.image }}
+          path: scan-results/${{ matrix.image }}.sarif
+
+  validate-worker-image-scan-coverage:
+    runs-on: ubuntu-latest
+    needs: scan-worker-images
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure scanner follows build matrix
+        run: python scripts/validate_image_scan_matrix.py
+      - name: Download scan results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: scan-result-*
+          path: scan-results
+      - name: Require one scan result per worker image
+        run: |
+          for image in scheduler-worker executor-worker sidecar-worker; do
+            test -f "scan-results/scan-result-$image/$image.sarif" || {
+              echo "Missing scan result for $image" >&2
+              exit 1
+            }
+          done
