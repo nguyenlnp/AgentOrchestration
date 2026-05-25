@@ -1,9 +1,9 @@
 """Agent Sandbox — Isolated execution environment for agents."""
 
-import os
 import tempfile
 import resource
-from typing import Dict, Optional
+import shutil
+from typing import Dict, List, Optional
 from pathlib import Path
 
 
@@ -28,9 +28,12 @@ class AgentSandbox:
     def destroy(self, agent_id: str) -> bool:
         sandbox = self._sandboxes.pop(agent_id, None)
         if sandbox and sandbox.exists():
-            import shutil
-            shutil.rmtree(sandbox, ignore_errors=True)
-            return True
+            try:
+                shutil.rmtree(sandbox)
+            except OSError:
+                self._sandboxes[agent_id] = sandbox
+                return False
+            return not sandbox.exists()
         return False
 
     def get_path(self, agent_id: str) -> Optional[Path]:
@@ -44,9 +47,12 @@ class AgentSandbox:
         except (ValueError, resource.error) as e:
             pass
 
-    def cleanup_all(self) -> None:
+    def cleanup_all(self) -> List[str]:
+        failed_agent_ids: List[str] = []
         for agent_id in list(self._sandboxes.keys()):
-            self.destroy(agent_id)
+            if not self.destroy(agent_id):
+                failed_agent_ids.append(agent_id)
+        return failed_agent_ids
 
 # 2019-01-10T19:56:24 update
 
