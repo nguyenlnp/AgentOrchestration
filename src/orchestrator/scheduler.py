@@ -3,8 +3,17 @@
 import asyncio
 import heapq
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Set
 from uuid import uuid4
+
+
+class QueuePausedError(RuntimeError):
+    """Raised when queue intake is paused for maintenance."""
+
+    def __init__(self, queue: str, message: str):
+        super().__init__(message)
+        self.queue = queue
+        self.message = message
 
 
 class PriorityQueue:
@@ -33,15 +42,51 @@ class PriorityQueue:
 class TaskScheduler:
     def __init__(self):
         self._queues: Dict[str, PriorityQueue] = {}
-        self._scheduled: Dict[str, float] = {}
+        self._scheduled: Dict[str, Dict] = {}
         self._in_flight: Dict[str, Dict] = {}
+        self._paused_queues: Set[str] = set()
+        self._pause_messages: Dict[str, str] = {}
         self._max_retries = 3
 
+    def pause_intake(self, queue: str = "default", message: str = "queue intake paused") -> None:
+        self._paused_queues.add(queue)
+        self._pause_messages[queue] = message
+
+    def resume_intake(self, queue: str = "default") -> None:
+        self._paused_queues.discard(queue)
+        self._pause_messages.pop(queue, None)
+
+    def run_maintenance_migration(self, migration, queue: str = "default"):
+        self.pause_intake(queue, "maintenance migration in progress")
+        try:
+            result = migration()
+        except Exception:
+            self._pause_messages[queue] = "maintenance migration failed; operator action required"
+            raise
+        self.resume_intake(queue)
+        return result
+
+    def is_intake_paused(self, queue: str = "default") -> bool:
+        return queue in self._paused_queues
+
+    def health(self, queue: str = "default") -> Dict[str, Any]:
+        return {
+            "queue": queue,
+            "intake_paused": self.is_intake_paused(queue),
+            "message": self._pause_messages.get(queue, "queue intake accepting tasks"),
+            "queued": len(self._queues.get(queue, [])),
+            "in_flight": len(self._in_flight),
+        }
+
     def enqueue(self, task: Dict, queue: str = "default", priority: int = 0) -> str:
-        task_id = str(uuid4())
+        if self.is_intake_paused(queue):
+            raise QueuePausedError(queue, self._pause_messages[queue])
+
+        task_id = task.get("id") or str(uuid4())
         task["id"] = task_id
         task["enqueued_at"] = time.time()
-        task["retries"] = 0
+        task.setdefault("retries", 0)
+        task["priority"] = priority
 
         if queue not in self._queues:
             self._queues[queue] = PriorityQueue()
@@ -49,18 +94,29 @@ class TaskScheduler:
         return task_id
 
     def schedule(self, task: Dict, delay: float, queue: str = "default", priority: int = 0) -> str:
+        if self.is_intake_paused(queue):
+            raise QueuePausedError(queue, self._pause_messages[queue])
+
         task_id = str(uuid4())
         task["id"] = task_id
-        self._scheduled[task_id] = time.time() + delay
+        task.setdefault("retries", 0)
+        self._scheduled[task_id] = {
+            "ready_at": time.time() + delay,
+            "task": task,
+            "queue": queue,
+            "priority": priority,
+        }
         return task_id
 
     async def dequeue(self, queue: str = "default", timeout: float = 1.0) -> Optional[Dict]:
         now = time.time()
-        expired = [tid for tid, t in self._scheduled.items() if t <= now]
+        expired = [tid for tid, entry in self._scheduled.items() if entry["ready_at"] <= now]
         for tid in expired:
-            task = self._scheduled.pop(tid)
-            if task:
-                self.enqueue(task, queue)
+            entry = self._scheduled.pop(tid)
+            if entry["queue"] not in self._paused_queues:
+                self.enqueue(entry["task"], entry["queue"], entry["priority"])
+            else:
+                self._scheduled[tid] = entry
 
         if queue in self._queues and len(self._queues[queue]) > 0:
             task = self._queues[queue].pop()

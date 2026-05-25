@@ -1,5 +1,5 @@
 import pytest
-from src.orchestrator.scheduler import TaskScheduler
+from src.orchestrator.scheduler import QueuePausedError, TaskScheduler
 
 
 class TestTaskScheduler:
@@ -35,6 +35,40 @@ class TestTaskScheduler:
         import asyncio
         task = asyncio.run(self.scheduler.dequeue())
         assert self.scheduler.fail(task["id"])
+
+    def test_pause_intake_blocks_new_tasks_but_allows_drain(self):
+        self.scheduler.enqueue({"type": "existing"})
+        self.scheduler.pause_intake(message="schema migration")
+
+        with pytest.raises(QueuePausedError) as error:
+            self.scheduler.enqueue({"type": "new"})
+
+        assert error.value.message == "schema migration"
+        assert self.scheduler.health()["intake_paused"] is True
+
+        import asyncio
+        task = asyncio.run(self.scheduler.dequeue())
+        assert task is not None
+        assert task["type"] == "existing"
+        assert self.scheduler.complete(task["id"])
+
+    def test_successful_maintenance_migration_resumes_intake(self):
+        result = self.scheduler.run_maintenance_migration(lambda: "migrated")
+
+        assert result == "migrated"
+        assert self.scheduler.health()["intake_paused"] is False
+        assert self.scheduler.enqueue({"type": "after"}) is not None
+
+    def test_failed_maintenance_migration_keeps_intake_paused_with_alert(self):
+        def failing_migration():
+            raise RuntimeError("boom")
+
+        with pytest.raises(RuntimeError):
+            self.scheduler.run_maintenance_migration(failing_migration)
+
+        health = self.scheduler.health()
+        assert health["intake_paused"] is True
+        assert "operator action required" in health["message"]
 
 # 2019-01-09T19:07:03 update
 
