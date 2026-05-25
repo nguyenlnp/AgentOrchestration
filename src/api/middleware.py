@@ -2,7 +2,10 @@
 
 import time
 import logging
-from typing import Callable
+import base64
+import json
+import os
+from typing import Callable, Dict, Optional, Tuple
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
@@ -10,11 +13,66 @@ from starlette.responses import Response
 logger = logging.getLogger(__name__)
 
 
+WORKER_PATH_PREFIXES = ("/api/v2/worker", "/api/v2/workers")
+
+
+def _decode_bearer_claims(header_value: str) -> Dict:
+    if not header_value.startswith("Bearer "):
+        raise ValueError("missing bearer token")
+
+    token = header_value.removeprefix("Bearer ").strip()
+    if not token:
+        raise ValueError("missing bearer token")
+
+    payload = token.split(".")[1] if token.count(".") == 2 else token
+    payload += "=" * (-len(payload) % 4)
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(payload.encode("ascii")))
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise ValueError("malformed bearer token") from exc
+    if not isinstance(claims, dict):
+        raise ValueError("malformed bearer token")
+    return claims
+
+
+def validate_request_claims(path: str, header_value: str, now: Optional[float] = None) -> Tuple[bool, str]:
+    now = time.time() if now is None else now
+    try:
+        claims = _decode_bearer_claims(header_value)
+    except ValueError as exc:
+        return False, str(exc)
+
+    subject = claims.get("sub") or claims.get("principal")
+    if not subject or subject == "anonymous":
+        return False, "anonymous principal denied"
+    if claims.get("revoked"):
+        return False, "revoked token denied"
+
+    not_before = float(claims.get("nbf", 0))
+    issued_at = float(claims.get("iat", not_before))
+    token_floor = float(os.getenv("WORKER_AUTH_TOKEN_NOT_BEFORE", "0") or 0)
+    if not_before > now or issued_at < token_floor:
+        return False, "stale token denied"
+    if claims.get("exp") is not None and float(claims["exp"]) <= now:
+        return False, "expired token denied"
+
+    if path.startswith(WORKER_PATH_PREFIXES):
+        scopes = set(claims.get("scopes") or claims.get("scope", "").split())
+        roles = set(claims.get("roles") or [])
+        if "worker:request" not in scopes or "worker" not in roles:
+            return False, "insufficient worker authorization"
+        if not claims.get("workspace_id"):
+            return False, "workspace role required"
+
+    return True, "authorized"
+
+
 class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         if request.url.path.startswith("/api/v2") and request.url.path != "/api/v2/auth/token":
-            token = request.headers.get("Authorization", "")
-            if not token.startswith("Bearer "):
+            allowed, reason = validate_request_claims(request.url.path, request.headers.get("Authorization", ""))
+            if not allowed:
+                logger.warning("auth denied path=%s reason=%s", request.url.path, reason)
                 return Response(status_code=401, content="Unauthorized")
         return await call_next(request)
 
